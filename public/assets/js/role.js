@@ -95,6 +95,7 @@ const render = {
 
       <div class="view-head" style="margin-top:56px"><div><span class="eyebrow">Deine Szenen</span><h2 class="h-sub" style="margin-top:8px">In diesen Szenen spielst du.</h2></div></div>
       <div class="scene-list">
+        ${ov.scenes.length ? '' : '<p class="muted" style="padding:18px 6px">Noch keine Szenen freigegeben.</p>'}
         ${ov.scenes.map((sc) => `
           <div class="scene-row">
             <span class="n">SZ ${String(sc.number).padStart(2, '0')}</span>
@@ -126,6 +127,10 @@ const render = {
         <p>Nur die Seiten, auf denen ${esc(R.shortName)} vorkommt: ${ov.stats.pages} von ${ov.stats.totalPages}. Die Seiten kommen unverändert aus dem Original-PDF, mit Schrift, Abständen, Rändern und Seitenzahlen.</p>
       </div></div>
       <div id="viewer-host"><div class="spinner"></div></div>`;
+    if (!ov.pages.length) {
+      $('#viewer-host').innerHTML = '<div class="empty-state">Für diese Rolle sind noch keine Drehbuchseiten freigegeben. Die Produktion ordnet sie im Admin-Bereich zu.</div>';
+      return;
+    }
     const { createViewer } = await import('./viewer.js');
     viewer = await createViewer($('#viewer-host'), {
       url: `/api${base}/pages.pdf`,
@@ -171,6 +176,7 @@ const render = {
       </div></div>
       <div class="legend-row"><span><i></i>Im Drehbuch belegt</span><span><i class="dash"></i>Interpretationsansatz</span></div>
       <div class="prep-grid">
+        ${sections.length ? '' : '<div class="empty-state">Für diese Rolle gibt es noch kein Vorbereitungsprofil. Halte deine eigene Lesart der Figur in den Notizen fest.</div>'}
         ${sections.map((s) => `
           <section class="prep-sec">
             <h3>${esc(s.title)}</h3>
@@ -195,6 +201,7 @@ const render = {
         <h1>Wo du drehst.</h1>
         <p>Deine Szenen nach Drehort gruppiert, abgeleitet aus Szenenüberschriften und Ortsangaben im Drehbuch. Szenen am selben Ort lassen sich gemeinsam vorbereiten.</p>
       </div></div>
+      ${locations.length ? '' : '<div class="empty-state">Noch keine Szenen freigegeben.</div>'}
       <div class="loc-grid">
         ${locations.map((l, i) => `
           <article class="loc">

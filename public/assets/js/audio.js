@@ -24,6 +24,10 @@ const chunks = (t) => (t.match(/[^.!?…]+[.!?…]*\s*/g) || [t]).reduce((acc, s
 const speakable = (t) => t.replace(/\([^)]*\)/g, ' ').replace(/->\s*\S+/g, ' ').replace(/\s+/g, ' ').trim();
 
 export async function createAudio(root, { scenes, roleId, names }) {
+  if (!scenes.length) {
+    root.innerHTML = '<div class="empty-state">Für diese Rolle sind noch keine Szenen freigegeben.</div>';
+    return;
+  }
   if (!synth) {
     root.innerHTML = '<div class="empty-state">Dein Browser unterstützt keine Sprachausgabe. Bitte nutze einen aktuellen Chrome, Edge oder Safari.</div>';
     return;
@@ -128,15 +132,15 @@ export async function createAudio(root, { scenes, roleId, names }) {
     });
   }
 
-  function wait(ms, token) {
+  function wait(ms, token, ownTurn = false) {
     return new Promise((resolve) => {
       const end = Date.now() + ms;
       const tick = () => {
         if (token !== st.token) return resolve(false);
         const left = end - Date.now();
-        if (left <= 0) { countdown.textContent = ''; return resolve(true); }
-        countdown.textContent = `Dein Text … ${Math.ceil(left / 1000)} s`;
-        setTimeout(tick, 100);
+        if (left <= 0) { if (ownTurn) countdown.textContent = ''; return resolve(true); }
+        if (ownTurn) countdown.textContent = `Dein Text … ${Math.ceil(left / 1000)} s`;
+        setTimeout(tick, ownTurn ? 100 : Math.min(left, 100));
       };
       tick();
     });
@@ -164,7 +168,7 @@ export async function createAudio(root, { scenes, roleId, names }) {
           const words = speakable(e.text).split(/\s+/).filter(Boolean).length;
           const ok = st.pauseMode === 'manual'
             ? await waitManual(token)
-            : await wait(Math.max(1500, (words / 2.3) * 1000 * st.pauseFactor / st.rate + 600), token);
+            : await wait(Math.max(1500, (words / 2.3) * 1000 * st.pauseFactor / st.rate + 600), token, true);
           if (!ok) return;
         } else {
           mark(st.idx, 'speaking');

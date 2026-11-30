@@ -29,6 +29,10 @@ const hintOf = (t) => t.split(/(\s+)/).map((w) => (/\s/.test(w) || !w ? w : w[0]
 
 export function createPractice(root, { scenes, roleId, roleName }) {
   const state = { scene: 0, mode: 'read', hint: false, cursor: 0, revealedAt: -1 };
+  if (!scenes.length) {
+    root.innerHTML = '<div class="empty-state">Für diese Rolle sind noch keine Szenen freigegeben. Die Produktion ordnet die Drehbuchseiten im Admin-Bereich zu.</div>';
+    return { selectScene() {} };
+  }
 
   root.innerHTML = `
     <div class="scene-chips" role="tablist" aria-label="Szenen">

@@ -210,8 +210,15 @@ const views = {
       }
     })();
     let data;
+    let seq = 0;
+    let busy = false;
     const refresh = async () => {
-      data = await api(`/admin/roles/${$('#pg-role', el).value}/pages`);
+      // Nur die Antwort zur zuletzt gewählten Rolle übernehmen (Schutz vor überholten Antworten)
+      const mine = ++seq;
+      const roleId = $('#pg-role', el).value;
+      const next = await api(`/admin/roles/${encodeURIComponent(roleId)}/pages`);
+      if (mine !== seq) return;
+      data = next;
       for (const p of data.pages) {
         const b = thumbs.querySelector(`[data-page="${p.page}"]`);
         b.classList.toggle('on', p.assigned);
@@ -226,7 +233,7 @@ const views = {
     $('#pg-role', el).addEventListener('change', refresh);
     $('#pg-reset', el).addEventListener('click', async () => {
       if (!confirm('Alle manuellen Änderungen dieser Rolle verwerfen?')) return;
-      await api(`/admin/roles/${$('#pg-role', el).value}/pages`, { method: 'PUT', body: { pages: data.pages.map((p) => p.page), assign: 'reset' } });
+      await api(`/admin/roles/${encodeURIComponent(data.role.id)}/pages`, { method: 'PUT', body: { pages: data.pages.map((p) => p.page), assign: 'reset' } });
       refresh();
     });
     thumbs.addEventListener('click', async (e) => {
@@ -242,10 +249,13 @@ const views = {
         return;
       }
       const b = e.target.closest('[data-page]');
-      if (!b) return;
-      const p = data.pages.find((x) => x.page === Number(b.dataset.page));
-      await api(`/admin/roles/${$('#pg-role', el).value}/pages`, { method: 'PUT', body: { page: p.page, assign: !p.assigned } });
-      refresh();
+      if (!b || busy || !data || data.role.id !== $('#pg-role', el).value) return;
+      busy = true;
+      try {
+        const p = data.pages.find((x) => x.page === Number(b.dataset.page));
+        await api(`/admin/roles/${encodeURIComponent(data.role.id)}/pages`, { method: 'PUT', body: { page: p.page, assign: !p.assigned } });
+        await refresh();
+      } catch (err) { toast(err.message, 'err'); } finally { busy = false; }
     });
     $('#preview', el).addEventListener('click', (e) => { if (e.target.id === 'preview' || e.target.closest('[data-close]')) e.currentTarget.classList.remove('open'); });
     await refresh();

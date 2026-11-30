@@ -1,10 +1,15 @@
-# Render-Blueprint: richtet das Portal mit dauerhaftem Speicher ein.
-# Render → New → Blueprint → dieses Repository wählen.
+# Render-Blueprint (kostenloser Tarif): Render → New → Blueprint → dieses Repository.
+#
+# Achtung, kostenloser Tarif: Die Seite schläft nach ~15 Minuten ohne Besuch ein
+# (erster Aufruf danach dauert ca. 1 Minute) und dabei gehen gespeicherte Daten
+# verloren (Profile, Notizen, Kalender, geänderte Codes). Gut zum Ansehen und Testen.
+#
+# Für den echten Einsatz: plan auf "starter" setzen und den disk-Block aktivieren.
 services:
   - type: web
     name: michael-garcia-portal
     runtime: node
-    plan: starter
+    plan: free
     region: frankfurt
     buildCommand: npm ci
     startCommand: npm start
@@ -14,13 +19,13 @@ services:
         value: production
       - key: NODE_VERSION
         value: "22"
-      - key: DATA_DIR
-        value: /var/data
       - key: ADMIN_PASSWORD
         sync: false
       - key: TEAM_CODE
         sync: false
-    disk:
-      name: portal-data
-      mountPath: /var/data
-      sizeGB: 1
+    # Dauerhafter Speicher (nur bezahlter Tarif):
+    # disk:
+    #   name: portal-data
+    #   mountPath: /var/data
+    #   sizeGB: 1
+    # dazu Umgebungsvariable DATA_DIR=/var/data setzen

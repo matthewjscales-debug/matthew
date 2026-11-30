@@ -1,0 +1,26 @@
+# Render-Blueprint: richtet das Portal mit dauerhaftem Speicher ein.
+# Render → New → Blueprint → dieses Repository wählen.
+services:
+  - type: web
+    name: michael-garcia-portal
+    runtime: node
+    plan: starter
+    region: frankfurt
+    buildCommand: npm ci
+    startCommand: npm start
+    healthCheckPath: /
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: "22"
+      - key: DATA_DIR
+        value: /var/data
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: TEAM_CODE
+        sync: false
+    disk:
+      name: portal-data
+      mountPath: /var/data
+      sizeGB: 1

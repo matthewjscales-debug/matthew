@@ -34,18 +34,29 @@ export function ruleMatches(rule, date) {
 }
 
 /** Effektive Verfügbarkeit eines Nutzers je Tag. Manuelle Einträge haben Vorrang (Ausnahmen). */
-export function effectiveForUser(userId, from, to) {
-  const manual = new Map(db.prepare('SELECT date, status, note FROM availability WHERE user_id = ? AND date BETWEEN ? AND ?')
-    .all(userId, from, to).map((r) => [r.date, r]));
-  const rules = db.prepare('SELECT * FROM recurring WHERE user_id = ? ORDER BY updated_at DESC').all(userId).map(parseRule);
-  const days = {};
-  for (const d of eachDay(from, to)) {
-    const m = manual.get(d);
-    const rule = rules.find((r) => ruleMatches(r, d));
-    if (m) days[d] = { status: m.status, source: 'manual', note: m.note, overridesRule: rule ? rule.id : null };
-    else if (rule) days[d] = { status: rule.status, source: 'recurring', ruleId: rule.id, note: rule.note };
+export async function effectiveForUser(userId, from, to) {
+  return (await effectiveForUsers([userId], from, to))[userId];
+}
+
+/** Wie effectiveForUser, aber für viele Personen mit nur zwei Datenbankabfragen. */
+export async function effectiveForUsers(userIds, from, to) {
+  const out = Object.fromEntries(userIds.map((id) => [id, {}]));
+  if (!userIds.length) return out;
+  const marks = userIds.map(() => '?').join(',');
+  const manualRows = await db.all(`SELECT user_id, date, status, note FROM availability WHERE user_id IN (${marks}) AND date BETWEEN ? AND ?`, ...userIds, from, to);
+  const ruleRows = (await db.all(`SELECT * FROM recurring WHERE user_id IN (${marks}) ORDER BY updated_at DESC`, ...userIds)).map(parseRule);
+  for (const id of userIds) {
+    const manual = new Map(manualRows.filter((r) => r.user_id === id).map((r) => [r.date, r]));
+    const rules = ruleRows.filter((r) => r.user_id === id);
+    const days = out[id];
+    for (const d of eachDay(from, to)) {
+      const m = manual.get(d);
+      const rule = rules.find((r) => ruleMatches(r, d));
+      if (m) days[d] = { status: m.status, source: 'manual', note: m.note, overridesRule: rule ? rule.id : null };
+      else if (rule) days[d] = { status: rule.status, source: 'recurring', ruleId: rule.id, note: rule.note };
+    }
   }
-  return days;
+  return out;
 }
 
 /**
@@ -54,9 +65,10 @@ export function effectiveForUser(userId, from, to) {
  *  possible  – niemand verhindert, aber Unsicherheiten / fehlende Angaben
  *  conflict  – mindestens eine Person nicht verfügbar
  */
-export function findShootingDays(userIds, from, to, { weekdays } = {}) {
-  const users = userIds.map((id) => db.prepare('SELECT id, name, department FROM users WHERE id = ?').get(id)).filter(Boolean);
-  const per = Object.fromEntries(users.map((u) => [u.id, effectiveForUser(u.id, from, to)]));
+export async function findShootingDays(userIds, from, to, { weekdays } = {}) {
+  const all = await db.all('SELECT id, name, department FROM users');
+  const users = userIds.map((id) => all.find((u) => u.id === id)).filter(Boolean);
+  const per = await effectiveForUsers(users.map((u) => u.id), from, to);
   const days = [];
   for (const d of eachDay(from, to)) {
     if (weekdays?.length && !weekdays.includes(isoWeekday(d))) continue;

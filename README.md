@@ -20,7 +20,7 @@ Dazu kommen ein Production Calendar für das ganze Team und ein Admin-Bereich f�
 
 ## Schnellstart
 
-Voraussetzung: **Node.js 22.13 oder neuer** (nutzt die eingebaute SQLite-Datenbank `node:sqlite`).
+Voraussetzung: **Node.js 20 oder neuer**.
 
 ```bash
 npm install
@@ -28,7 +28,38 @@ npm start          # → http://localhost:3000
 npm test           # Qualitätskontrolle (Zugang, Seiten, Notizen, Kalender)
 ```
 
-Daten (Datenbank, hochgeladene Porträts) liegen in `./data` (über `DATA_DIR` änderbar).
+**Speicherort der Daten** (Profile, Notizen, Kalender, Codes, Porträts):
+
+- **Mit `TURSO_DATABASE_URL` und `TURSO_AUTH_TOKEN`:** in einer kostenlosen Turso-Datenbank in der Cloud. Die Daten bleiben erhalten, auch wenn der Server neu startet.
+- **Ohne diese Angaben:** in der lokalen Datei `./data/portal.db` (Ordner über `DATA_DIR` änderbar).
+
+## Kostenlos online stellen (geht komplett vom Handy aus)
+
+Die Seite läuft dabei kostenlos bei **Render**, die Daten liegen kostenlos bei **Turso**. Eine Kreditkarte brauchst du für beide nicht.
+
+**1. Datenbank anlegen (Turso)**
+
+1. **turso.tech** öffnen, „Sign up“ wählen und dich mit GitHub anmelden.
+2. Eine **neue Datenbank** anlegen, Name z. B. `michael-garcia`, Region möglichst in Europa (z. B. Frankfurt).
+3. Auf der Seite der Datenbank die **URL** kopieren. Sie beginnt mit `libsql://…turso.io`.
+4. Dort ein **Token** erzeugen („Create Token“ bzw. „Generate Token“) und ebenfalls kopieren.
+
+**2. Seite anlegen (Render)**
+
+1. **render.com** öffnen und dich mit GitHub anmelden.
+2. **New + → Blueprint** wählen, dann das Repository `matthew` und den Branch mit dem Portal auswählen.
+3. Die abgefragten Felder ausfüllen:
+   - `TURSO_DATABASE_URL`: die URL aus Schritt 1.3
+   - `TURSO_AUTH_TOKEN`: das Token aus Schritt 1.4
+   - `ADMIN_PASSWORD`: dein Admin-Passwort, mindestens 10 Zeichen
+   - `TEAM_CODE`: der Einladungscode für Cast und Crew
+4. **Apply** tippen und warten, bis „Live“ erscheint. Render zeigt dir dann die Adresse, z. B. `https://michael-garcia-portal.onrender.com`.
+
+**Was du beim kostenlosen Tarif wissen musst:**
+
+- Nach etwa 15 Minuten ohne Besuch schläft die Seite ein. Der nächste Aufruf dauert dann rund eine Minute, danach läuft sie normal.
+- Die Daten bleiben trotzdem erhalten, weil sie bei Turso liegen.
+- Im Admin-Bereich unter „Übersicht“ steht eine Warnung, falls die Datenbank nicht verbunden ist.
 
 ## Nach dem ersten Start: Platzhalter ersetzen
 
@@ -61,7 +92,7 @@ Codes werden nur als scrypt-Hash gespeichert. Ein geänderter Code wird einmal a
 ## Porträts
 
 Bis echte Fotos oder KI-generierte Porträts vorliegen, zeigt jede Rolle ein **filmisches Konzeptbild**. Es ist eine Silhouette mit Licht, Farbe und einem Motiv aus den Szenen der Figur, zum Beispiel Spiegel, Rauch, Scheinwerfer oder Plattenspieler.
-Echte Bilder lädst du unter **Admin → Rollen & Codes → Bild hochladen** hoch (JPG, PNG oder WebP, max. 6 MB, am besten Hochformat 3:4).
+Echte Bilder lädst du unter **Admin → Rollen & Codes → Bild hochladen** hoch, auch direkt vom Handy aus der Fotogalerie. Am besten eignet sich ein Bild im Hochformat 3:4. Der Browser verkleinert es automatisch, und es wird in der Datenbank gespeichert.
 
 ## Sicherheit
 
@@ -71,9 +102,9 @@ Echte Bilder lädst du unter **Admin → Rollen & Codes → Bild hochladen** hoc
 - Rate-Limit bei Code-, Passwort- und Registrierungsversuchen. CSRF-Schutz über einen eigenen Header. Strikte Content-Security-Policy.
 - Kalender: Normale Nutzer lesen und schreiben ausschließlich ihre eigenen Einträge. Die Gesamtübersicht und der Drehtag-Finder sind nur für Admins.
 
-## Deployment
+## Deployment (andere Anbieter)
 
-Das Portal braucht einen **Node-Server mit dauerhaftem Speicher** für `DATA_DIR`, zum Beispiel Render, Railway, Fly.io oder einen eigenen Server.
+Das Portal läuft auf jedem Node-Server. Die Daten liegen entweder in einer Turso-Datenbank (dann sind Neustarts egal) oder in `DATA_DIR`, der in diesem Fall dauerhaft gespeichert sein muss.
 
 ```bash
 docker build -t michael-garcia-portal .
@@ -83,7 +114,8 @@ docker run -p 3000:3000 -v mg-data:/app/data -e ADMIN_PASSWORD='…' -e TEAM_COD
 | Variable | Bedeutung |
 | --- | --- |
 | `PORT` | Port (Standard 3000) |
-| `DATA_DIR` | Ordner für Datenbank und Porträts (Standard `./data`) – **muss persistent sein** |
+| `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN` | Kostenlose Cloud-Datenbank (empfohlen) |
+| `DATA_DIR` | Ordner für die lokale Datenbank, wenn kein Turso verbunden ist (Standard `./data`) |
 | `ADMIN_PASSWORD` | Admin-Passwort beim allerersten Start (sonst Platzhalter) |
 | `TEAM_CODE` | Team-Einladungscode beim allerersten Start (sonst Platzhalter) |
 | `NODE_ENV=production` | aktiviert `Secure`-Cookies und `trust proxy` (für HTTPS hinter einem Proxy) |

@@ -170,3 +170,16 @@ test('Kalender: Wiederholungen, Ausnahmen, Privatsphäre, Drehtag-Finder', async
   assert.equal(r.ranked[0].category, 'ideal');
   assert.equal(r.days.find((d) => d.date === '2026-12-03').category, 'conflict');
 });
+
+test('Porträts werden in der Datenbank gespeichert und ausgeliefert', async () => {
+  const admin = client();
+  await admin.post('/api/admin/login', { password: 'regie-admin-2026' });
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkqGeoBwAEhAGAhKmMIQAAAABJRU5ErkJggg==';
+  assert.equal((await admin.put('/api/admin/roles/saxofonist/portrait', { dataUrl: `data:image/png;base64,${png}` })).status, 200);
+  const img = await admin.get('/portraits/saxofonist');
+  assert.equal(img.headers.get('content-type'), 'image/png');
+  assert.deepEqual(Buffer.from(await img.arrayBuffer()), Buffer.from(png, 'base64'));
+  assert.equal((await admin.del('/api/admin/roles/saxofonist/portrait')).status, 200);
+  assert.match((await admin.get('/portraits/saxofonist')).headers.get('content-type'), /svg/);
+  assert.equal((await client().get('/portraits/saxofonist')).status, 401);
+});

@@ -15,17 +15,28 @@ export function detectedFor(roleId) {
 }
 
 export function overridesFor(roleId) {
-  return db.prepare('SELECT page, mode FROM role_page_overrides WHERE role_id = ?').all(roleId);
+  return db.all('SELECT page, mode FROM role_page_overrides WHERE role_id = ?', roleId);
 }
 
-/** Effektive Seiten einer Rolle: erkannt ∪ manuell hinzugefügt − manuell entfernt. Immer sortiert. */
-export function effectivePages(roleId) {
+/** Effektive Seiten aus erkannten Seiten und Overrides berechnen (synchron). */
+export function computePages(roleId, overrides) {
   const set = new Set(detectedFor(roleId).detectedPages);
-  for (const o of overridesFor(roleId)) {
+  for (const o of overrides) {
     if (o.mode === 'add') set.add(o.page);
     else set.delete(o.page);
   }
   return [...set].filter((p) => p >= 1 && p <= script.pageCount).sort((a, b) => a - b);
+}
+
+/** Effektive Seiten einer Rolle: erkannt ∪ manuell hinzugefügt − manuell entfernt. Immer sortiert. */
+export async function effectivePages(roleId) {
+  return computePages(roleId, await overridesFor(roleId));
+}
+
+/** Effektive Seiten aller Rollen mit einer einzigen Abfrage. */
+export async function effectivePagesAll(roleIds) {
+  const rows = await db.all('SELECT role_id, page, mode FROM role_page_overrides');
+  return Object.fromEntries(roleIds.map((id) => [id, computePages(id, rows.filter((r) => r.role_id === id))]));
 }
 
 export function scenesForPages(pages) {
@@ -48,8 +59,8 @@ export function castOfScene(scene) {
  * Szenen-Elemente für eine Rolle – nur Elemente, die auf freigegebenen Seiten stehen.
  * Wortlaut bleibt exakt wie im Drehbuch.
  */
-export function practiceScenes(roleId) {
-  const pages = new Set(effectivePages(roleId));
+export async function practiceScenes(roleId, knownPages) {
+  const pages = new Set(knownPages || (await effectivePages(roleId)));
   return scenesForPages([...pages]).map((s) => ({
     id: s.id,
     number: s.number,

@@ -1,10 +1,8 @@
-# Render-Blueprint (kostenloser Tarif): Render → New → Blueprint → dieses Repository.
+# Render-Blueprint (kostenlos): Render → New → Blueprint → dieses Repository.
 #
-# Achtung, kostenloser Tarif: Die Seite schläft nach ~15 Minuten ohne Besuch ein
-# (erster Aufruf danach dauert ca. 1 Minute) und dabei gehen gespeicherte Daten
-# verloren (Profile, Notizen, Kalender, geänderte Codes). Gut zum Ansehen und Testen.
-#
-# Für den echten Einsatz: plan auf "starter" setzen und den disk-Block aktivieren.
+# Die Daten (Profile, Notizen, Kalender, Codes, Porträts) liegen in einer
+# kostenlosen Turso-Datenbank und bleiben dadurch erhalten, auch wenn die
+# kostenlose Render-Seite einschläft. Anleitung: README → „Kostenlos online stellen“.
 services:
   - type: web
     name: michael-garcia-portal
@@ -13,19 +11,17 @@ services:
     region: frankfurt
     buildCommand: npm ci
     startCommand: npm start
-    healthCheckPath: /
+    healthCheckPath: /healthz
     envVars:
       - key: NODE_ENV
         value: production
       - key: NODE_VERSION
         value: "22"
+      - key: TURSO_DATABASE_URL
+        sync: false
+      - key: TURSO_AUTH_TOKEN
+        sync: false
       - key: ADMIN_PASSWORD
         sync: false
       - key: TEAM_CODE
         sync: false
-    # Dauerhafter Speicher (nur bezahlter Tarif):
-    # disk:
-    #   name: portal-data
-    #   mountPath: /var/data
-    #   sizeGB: 1
-    # dazu Umgebungsvariable DATA_DIR=/var/data setzen

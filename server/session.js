@@ -20,18 +20,18 @@ function parseCookies(header = '') {
   return out;
 }
 
-export function sessionMiddleware(req, res, next) {
+export async function sessionMiddleware(req, res, next) {
   const token = parseCookies(req.headers.cookie)[COOKIE];
   req.session = {};
   req.sessionId = null;
   if (token && /^[A-Za-z0-9_-]{43}$/.test(token)) {
     const id = sha256(token);
-    const row = db.prepare('SELECT data, expires FROM sessions WHERE id = ?').get(id);
+    const row = await db.get('SELECT data, expires FROM sessions WHERE id = ?', id);
     if (row && row.expires > Date.now()) {
       req.session = JSON.parse(row.data);
       req.sessionId = id;
     } else if (row) {
-      db.prepare('DELETE FROM sessions WHERE id = ?').run(id);
+      await db.run('DELETE FROM sessions WHERE id = ?', id);
     }
   }
   req.saveSession = () => saveSession(req, res);
@@ -45,53 +45,44 @@ function setCookie(res, value, maxAgeSec) {
   res.setHeader('Set-Cookie', parts.join('; '));
 }
 
-function saveSession(req, res) {
+async function saveSession(req, res) {
   const expires = Date.now() + maxAgeMs;
   if (!req.sessionId) {
-    // Neues Token bei jedem Login-Wechsel (verhindert Session Fixation)
     const token = crypto.randomBytes(32).toString('base64url');
     req.sessionId = sha256(token);
     setCookie(res, token, Math.floor(maxAgeMs / 1000));
   }
-  db.prepare('INSERT INTO sessions (id, data, expires) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data, expires = excluded.expires')
-    .run(req.sessionId, JSON.stringify(req.session), expires);
+  await db.run('INSERT INTO sessions (id, data, expires) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data, expires = excluded.expires',
+    req.sessionId, JSON.stringify(req.session), expires);
 }
 
-/** Rotiert das Token: alte Session löschen, neue mit gleichen Daten anlegen. */
-export function rotateSession(req, res) {
-  if (req.sessionId) db.prepare('DELETE FROM sessions WHERE id = ?').run(req.sessionId);
+/** Rotiert das Token (verhindert Session Fixation): alte Session löschen, neue mit gleichen Daten anlegen. */
+export async function rotateSession(req, res) {
+  if (req.sessionId) await db.run('DELETE FROM sessions WHERE id = ?', req.sessionId);
   req.sessionId = null;
-  saveSession(req, res);
+  await saveSession(req, res);
 }
 
-function destroySession(req, res) {
-  if (req.sessionId) db.prepare('DELETE FROM sessions WHERE id = ?').run(req.sessionId);
+async function destroySession(req, res) {
+  if (req.sessionId) await db.run('DELETE FROM sessions WHERE id = ?', req.sessionId);
   req.session = {};
   req.sessionId = null;
   setCookie(res, '', 0);
 }
 
-setInterval(() => db.prepare('DELETE FROM sessions WHERE expires < ?').run(Date.now()), 60 * 60 * 1000).unref();
+setInterval(() => { db.run('DELETE FROM sessions WHERE expires < ?', Date.now()).catch(() => {}); }, 60 * 60 * 1000).unref();
 
-/** Alle Sessions entfernen, die Zugang zu einer Rolle haben (z. B. nach Codewechsel). */
-export function revokeRoleSessions(roleId) {
-  const rows = db.prepare('SELECT id, data FROM sessions').all();
+async function rewriteSessions(match, change) {
+  const rows = await db.all('SELECT id, data FROM sessions');
+  const updates = [];
   for (const r of rows) {
     const data = JSON.parse(r.data);
-    if (data.role?.id === roleId) {
-      delete data.role;
-      db.prepare('UPDATE sessions SET data = ? WHERE id = ?').run(JSON.stringify(data), r.id);
-    }
+    if (match(data, r.id)) { change(data); updates.push(['UPDATE sessions SET data = ? WHERE id = ?', [JSON.stringify(data), r.id]]); }
   }
+  await db.batch(updates);
 }
 
-export function revokeUserSessions(userId) {
-  const rows = db.prepare('SELECT id, data FROM sessions').all();
-  for (const r of rows) {
-    const data = JSON.parse(r.data);
-    if (data.userId === userId) {
-      delete data.userId;
-      db.prepare('UPDATE sessions SET data = ? WHERE id = ?').run(JSON.stringify(data), r.id);
-    }
-  }
-}
+/** Rollenzugang aus allen Sitzungen entfernen (z. B. nach Codewechsel). */
+export const revokeRoleSessions = (roleId) => rewriteSessions((d) => d.role?.id === roleId, (d) => { delete d.role; });
+export const revokeUserSessions = (userId) => rewriteSessions((d) => d.userId === userId, (d) => { delete d.userId; });
+export const revokeOtherAdminSessions = (keepId) => rewriteSessions((d, id) => d.admin && id !== keepId, (d) => { delete d.admin; });

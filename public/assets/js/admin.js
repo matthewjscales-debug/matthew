@@ -50,6 +50,7 @@ const views = {
   async uebersicht(el) {
     const s = await api('/admin/status');
     const warn = [];
+    if (s.storage !== 'turso') warn.push('Die Daten liegen in einer lokalen Datei auf dem Server. Bei kostenlosem Hosting (z. B. Render Free) gehen sie beim Neustart verloren. Verbinde eine kostenlose Turso-Datenbank (siehe README).');
     if (s.adminPasswordPlaceholder) warn.push('Das Admin-Passwort ist noch der Platzhalter. Bitte unter „Einstellungen“ ändern.');
     if (s.teamCodePlaceholder) warn.push('Der Team-Einladungscode ist noch der Platzhalter (CREW-2026). Bitte unter „Einstellungen“ ändern.');
     if (s.placeholderRoles.length) warn.push(`Platzhalter-Zugangscodes aktiv für: ${s.placeholderRoles.map((r) => esc(r.name)).join(', ')}. Bitte unter „Rollen & Codes“ eigene Codes vergeben.`);
@@ -164,9 +165,9 @@ const views = {
       if (!e.target.matches('[data-upload]')) return;
       const file = e.target.files[0];
       if (!file) return;
-      if (file.size > 6 * 1024 * 1024) return toast('Das Bild ist größer als 6 MB.', 'err');
-      const dataUrl = await new Promise((res) => { const r = new FileReader(); r.onload = () => res(r.result); r.readAsDataURL(file); });
+      if (file.size > 25 * 1024 * 1024) return toast('Das Bild ist größer als 25 MB.', 'err');
       try {
+        const dataUrl = await shrinkImage(file);
         await api(`/admin/roles/${e.target.closest('form').dataset.id}/portrait`, { method: 'PUT', body: { dataUrl } });
         toast('Bild ersetzt.');
         await views.rollen(el);
@@ -455,6 +456,18 @@ const views = {
     };
   },
 };
+
+/** Bild im Browser auf max. 900×1200 px verkleinern (JPEG) – schnell und datenbankfreundlich. */
+async function shrinkImage(file) {
+  let bmp;
+  try { bmp = await createImageBitmap(file); } catch { throw new Error('Dieses Bildformat kann nicht gelesen werden. Bitte JPG oder PNG verwenden.'); }
+  const scale = Math.min(1, 900 / bmp.width, 1200 / bmp.height);
+  const c = document.createElement('canvas');
+  c.width = Math.round(bmp.width * scale);
+  c.height = Math.round(bmp.height * scale);
+  c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+  return c.toDataURL('image/jpeg', 0.86);
+}
 
 function randomCode() {
   const a = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';

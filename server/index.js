@@ -1,15 +1,15 @@
 import express from 'express';
 import path from 'node:path';
 import { config } from './config.js';
-import { seed, db } from './db.js';
+import { initDb, db, dbKind } from './db.js';
 import { sessionMiddleware } from './session.js';
-import { csrfGuard, currentUser, isAdmin, hasRoleAccess } from './guards.js';
+import { csrfGuard, signedIn, isAdmin, hasRoleAccess } from './guards.js';
 import { authRouter } from './routes/auth.js';
 import { rolesRouter, portraitHandler } from './routes/roles.js';
 import { calendarRouter } from './routes/calendar.js';
 import { adminRouter } from './routes/admin.js';
 
-seed();
+await initDb();
 
 export const app = express();
 app.disable('x-powered-by');
@@ -41,7 +41,15 @@ app.use((req, res, next) => {
   next();
 });
 
-app.use(express.json({ limit: '9mb' }));
+/* ---------- Statische Dateien (ohne Drehbuchinhalte, vor der Session-Prüfung) ---------- */
+const pub = path.join(config.root, 'public');
+const pdfjs = path.join(config.root, 'node_modules', 'pdfjs-dist');
+app.use('/vendor/pdfjs', express.static(path.join(pdfjs, 'build'), { maxAge: '7d', index: false }));
+app.use('/vendor/pdfjs/standard_fonts', express.static(path.join(pdfjs, 'standard_fonts'), { maxAge: '7d' }));
+app.use('/assets', express.static(path.join(pub, 'assets'), { maxAge: '1h' }));
+app.get('/healthz', (req, res) => res.json({ ok: true, storage: dbKind }));
+
+app.use(express.json({ limit: '5mb' }));
 app.use(sessionMiddleware);
 
 /* ---------- API ---------- */
@@ -56,34 +64,26 @@ app.use('/api', api);
 
 app.get('/portraits/:roleId', portraitHandler);
 
-/* ---------- Statische Dateien (ohne Drehbuchinhalte) ---------- */
-const pub = path.join(config.root, 'public');
-const pdfjs = path.join(config.root, 'node_modules', 'pdfjs-dist');
-app.use('/vendor/pdfjs', express.static(path.join(pdfjs, 'build'), { maxAge: '7d', index: false }));
-app.use('/vendor/pdfjs/standard_fonts', express.static(path.join(pdfjs, 'standard_fonts'), { maxAge: '7d' }));
-app.use('/assets', express.static(path.join(pub, 'assets'), { maxAge: '1h' }));
-
 /* ---------- Seiten (serverseitig geschützt) ---------- */
 const page = (file) => (req, res) => {
   res.set('Cache-Control', 'no-store');
   res.sendFile(path.join(pub, file));
 };
-const signedIn = (req) => !!currentUser(req) || isAdmin(req);
-const needLogin = (file) => (req, res) => {
-  if (!signedIn(req)) return res.redirect(302, `/?weiter=${encodeURIComponent(req.originalUrl)}`);
+const needLogin = (file) => async (req, res) => {
+  if (!(await signedIn(req))) return res.redirect(302, `/?weiter=${encodeURIComponent(req.originalUrl)}`);
   page(file)(req, res);
 };
 
-app.get('/', (req, res) => page(signedIn(req) ? 'home.html' : 'welcome.html')(req, res));
+app.get('/', async (req, res) => page((await signedIn(req)) ? 'home.html' : 'welcome.html')(req, res));
 app.get('/figuren', needLogin('characters.html'));
 app.get('/kalender', needLogin('calendar.html'));
 app.get('/film', needLogin('about.html'));
 app.get('/admin', page('admin.html'));
-app.get('/rolle/:roleId', (req, res) => {
-  if (!signedIn(req)) return res.redirect(302, `/?weiter=${encodeURIComponent(req.originalUrl)}`);
-  const exists = db.prepare('SELECT 1 FROM roles WHERE id = ? AND active = 1').get(req.params.roleId);
+app.get('/rolle/:roleId', async (req, res) => {
+  if (!(await signedIn(req))) return res.redirect(302, `/?weiter=${encodeURIComponent(req.originalUrl)}`);
+  const exists = await db.get('SELECT 1 AS ok FROM roles WHERE id = ? AND active = 1', req.params.roleId);
   if (!exists && !isAdmin(req)) return page('404.html')(req, res.status(404));
-  page(hasRoleAccess(req, req.params.roleId) ? 'role.html' : 'gate.html')(req, res);
+  page((await hasRoleAccess(req, req.params.roleId)) ? 'role.html' : 'gate.html')(req, res);
 });
 
 app.use((req, res) => page('404.html')(req, res.status(404)));

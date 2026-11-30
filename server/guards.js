@@ -1,25 +1,31 @@
 import { db } from './db.js';
 
-/** Aktiver, angemeldeter Teamnutzer (oder null). */
-export function currentUser(req) {
-  if (!req.session.userId) return null;
-  const u = db.prepare('SELECT id, name, department, active FROM users WHERE id = ?').get(req.session.userId);
-  return u && u.active ? u : null;
+/** Aktiver, angemeldeter Teamnutzer (oder null). Wird pro Anfrage zwischengespeichert. */
+export async function currentUser(req) {
+  if (req._user !== undefined) return req._user;
+  let u = null;
+  if (req.session.userId) {
+    u = await db.get('SELECT id, name, department, active FROM users WHERE id = ?', req.session.userId);
+    if (!u || !u.active) u = null;
+  }
+  req._user = u;
+  return u;
 }
 
 export const isAdmin = (req) => req.session.admin === true;
+export const signedIn = async (req) => isAdmin(req) || !!(await currentUser(req));
 
 /** Prüft, ob die Sitzung Zugang zur Rolle hat (Code-Version muss aktuell sein, Rolle aktiv). */
-export function hasRoleAccess(req, roleId) {
-  if (isAdmin(req)) return !!db.prepare('SELECT 1 FROM roles WHERE id = ?').get(roleId);
+export async function hasRoleAccess(req, roleId) {
+  if (isAdmin(req)) return !!(await db.get('SELECT 1 AS ok FROM roles WHERE id = ?', roleId));
   const r = req.session.role;
   if (!r || r.id !== roleId) return false;
-  const role = db.prepare('SELECT code_version, active FROM roles WHERE id = ?').get(roleId);
+  const role = await db.get('SELECT code_version, active FROM roles WHERE id = ?', roleId);
   return !!role && role.active === 1 && role.code_version === r.v;
 }
 
-export function requireUser(req, res, next) {
-  if (currentUser(req) || isAdmin(req)) return next();
+export async function requireUser(req, res, next) {
+  if (await signedIn(req)) return next();
   res.status(401).json({ error: 'Bitte melde dich an.' });
 }
 
@@ -28,9 +34,9 @@ export function requireAdmin(req, res, next) {
   res.status(403).json({ error: 'Nur für die Produktionsleitung.' });
 }
 
-export function requireRole(req, res, next) {
-  if (!currentUser(req) && !isAdmin(req)) return res.status(401).json({ error: 'Bitte melde dich an.' });
-  if (hasRoleAccess(req, req.params.roleId)) return next();
+export async function requireRole(req, res, next) {
+  if (!(await signedIn(req))) return res.status(401).json({ error: 'Bitte melde dich an.' });
+  if (await hasRoleAccess(req, req.params.roleId)) return next();
   res.status(403).json({ error: 'Kein Zugang zu diesem Rollenbereich.' });
 }
 

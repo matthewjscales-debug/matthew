@@ -1,18 +1,16 @@
 import { Router } from 'express';
-import fs from 'node:fs';
-import path from 'node:path';
 import { db, normalizeCode } from '../db.js';
-import { config } from '../config.js';
 import { verifySecret, rateLimit, registerFailure, clearFailures } from '../security.js';
-import { requireUser, requireRole, currentUser, isAdmin, noStore } from '../guards.js';
+import { requireUser, requireRole, currentUser, isAdmin, signedIn, noStore } from '../guards.js';
 import { rotateSession } from '../session.js';
-import { script, effectivePages, scenesForPages, practiceScenes, buildPdfForPages, detectedFor, sceneById } from '../script.js';
+import { script, effectivePages, scenesForPages, practiceScenes, buildPdfForPages, sceneById } from '../script.js';
 import { characterById } from '../data/characters.js';
 import { portraitSvg } from '../portraits.js';
 
 export const rolesRouter = Router();
 
-const publicRole = (r) => ({
+/** roles.portrait enthält nur eine Versionsmarke; das Bild selbst liegt in der Tabelle portraits. */
+export const publicRole = (r) => ({
   id: r.id,
   name: r.name,
   shortName: r.short_name,
@@ -21,22 +19,22 @@ const publicRole = (r) => ({
   quote: r.quote,
   quoteRef: r.quote_ref,
   description: r.description,
-  portrait: `/portraits/${r.id}?v=${encodeURIComponent(r.portrait || 'default')}`,
+  portrait: `/portraits/${r.id}?v=${encodeURIComponent(r.portrait || 'konzept')}`,
 });
 
 /** Charakterkarten – nur für angemeldete Teammitglieder. Keine Codes, keine Drehbuchinhalte. */
-rolesRouter.get('/roles', requireUser, (req, res) => {
-  const rows = db.prepare('SELECT * FROM roles WHERE active = 1 ORDER BY sort, name').all();
+rolesRouter.get('/roles', requireUser, async (req, res) => {
+  const rows = await db.all('SELECT * FROM roles WHERE active = 1 ORDER BY sort, name');
   res.json({ roles: rows.map(publicRole), unlocked: req.session.role?.id || null });
 });
 
 /** Zugangscode für genau eine Rolle prüfen. Codes funktionieren nie rollenübergreifend. */
-rolesRouter.post('/roles/:roleId/unlock', requireUser, (req, res) => {
+rolesRouter.post('/roles/:roleId/unlock', requireUser, async (req, res) => {
   const { roleId } = req.params;
   const key = `unlock:${req.ip}`;
   const limit = rateLimit(key, 10);
   if (!limit.ok) return res.status(429).json({ error: `Zu viele Fehlversuche. Bitte in ${Math.ceil(limit.retryAfter / 60)} Minuten erneut versuchen.` });
-  const role = db.prepare('SELECT id, code_hash, code_version, active FROM roles WHERE id = ?').get(roleId);
+  const role = await db.get('SELECT id, code_hash, code_version, active FROM roles WHERE id = ?', roleId);
   const ok = role && role.active === 1 && verifySecret(normalizeCode(req.body?.code), role.code_hash);
   if (!ok) {
     registerFailure(key);
@@ -44,14 +42,14 @@ rolesRouter.post('/roles/:roleId/unlock', requireUser, (req, res) => {
   }
   clearFailures(key);
   req.session.role = { id: role.id, v: role.code_version };
-  rotateSession(req, res);
+  await rotateSession(req, res);
   res.json({ ok: true, redirect: `/rolle/${role.id}` });
 });
 
 /** Rollenbereich verlassen (Teamanmeldung bleibt bestehen). */
-rolesRouter.post('/roles/lock', (req, res) => {
+rolesRouter.post('/roles/lock', async (req, res) => {
   delete req.session.role;
-  if (req.sessionId) req.saveSession();
+  if (req.sessionId) await req.saveSession();
   res.json({ ok: true });
 });
 
@@ -59,15 +57,17 @@ rolesRouter.post('/roles/lock', (req, res) => {
 const role = Router({ mergeParams: true });
 role.use(requireRole, noStore);
 
-const loadRole = (id) => db.prepare('SELECT * FROM roles WHERE id = ?').get(id);
+const loadRole = (id) => db.get('SELECT * FROM roles WHERE id = ?', id);
+const isMine = (e, id) => e.type === 'dialogue' && e.speakers?.includes(id);
 
-role.get('/overview', (req, res) => {
-  const r = loadRole(req.params.roleId);
-  const pages = effectivePages(r.id);
+role.get('/overview', async (req, res) => {
+  const r = await loadRole(req.params.roleId);
+  const pages = await effectivePages(r.id);
   const scenes = scenesForPages(pages);
-  const practice = practiceScenes(r.id);
-  const lines = practice.flatMap((s) => s.elements.filter((e) => e.type === 'dialogue' && e.speakers?.includes(r.id)));
+  const practice = await practiceScenes(r.id, pages);
+  const lines = practice.flatMap((s) => s.elements.filter((e) => isMine(e, r.id)));
   const ch = characterById[r.id];
+  const user = await currentUser(req);
   res.json({
     role: { ...publicRole(r), aliases: ch?.aliases || [r.short_name] },
     stats: {
@@ -81,41 +81,37 @@ role.get('/overview', (req, res) => {
     scenes: scenes.map((s) => ({
       id: s.id, number: s.number, heading: s.heading, title: s.title, location: s.location, setting: s.setting,
       pages: s.pages.filter((p) => pages.includes(p)),
-      lines: practice.find((x) => x.id === s.id)?.elements.filter((e) => e.type === 'dialogue' && e.speakers?.includes(r.id)).length || 0,
+      lines: practice.find((x) => x.id === s.id)?.elements.filter((e) => isMine(e, r.id)).length || 0,
       cast: script.roles.filter((x) => x.scenes.includes(s.id)).map((x) => x.id),
     })),
     viaAdmin: isAdmin(req) && req.session.role?.id !== r.id,
-    user: currentUser(req)?.name || null,
+    user: user?.name || null,
   });
 });
 
 /** Original-Drehbuchseiten als PDF – ausschließlich die freigegebenen Seiten dieser Rolle. */
-role.get('/pages.pdf', async (req, res, next) => {
-  try {
-    const pages = effectivePages(req.params.roleId);
-    if (!pages.length) return res.status(404).json({ error: 'Für diese Rolle sind noch keine Seiten freigegeben.' });
-    const buf = await buildPdfForPages(pages);
-    res.set('Content-Type', 'application/pdf');
-    res.set('Content-Disposition', `${req.query.download ? 'attachment' : 'inline'}; filename="Michael-Garcia_${req.params.roleId}_Drehbuchseiten.pdf"`);
-    res.set('X-Original-Pages', pages.join(','));
-    res.send(buf);
-  } catch (e) { next(e); }
+role.get('/pages.pdf', async (req, res) => {
+  const pages = await effectivePages(req.params.roleId);
+  if (!pages.length) return res.status(404).json({ error: 'Für diese Rolle sind noch keine Seiten freigegeben.' });
+  const buf = await buildPdfForPages(pages);
+  res.set('Content-Type', 'application/pdf');
+  res.set('Content-Disposition', `${req.query.download ? 'attachment' : 'inline'}; filename="Michael-Garcia_${req.params.roleId}_Drehbuchseiten.pdf"`);
+  res.set('X-Original-Pages', pages.join(','));
+  res.send(buf);
 });
 
-role.get('/scenes', (req, res) => {
-  res.json({ scenes: practiceScenes(req.params.roleId), roleId: req.params.roleId });
+role.get('/scenes', async (req, res) => {
+  res.json({ scenes: await practiceScenes(req.params.roleId), roleId: req.params.roleId });
 });
 
 role.get('/prep', (req, res) => {
-  const ch = characterById[req.params.roleId];
-  res.json({ sections: ch?.prep || [] });
+  res.json({ sections: characterById[req.params.roleId]?.prep || [] });
 });
 
-role.get('/locations', (req, res) => {
-  const pages = effectivePages(req.params.roleId);
-  const scenes = scenesForPages(pages);
+role.get('/locations', async (req, res) => {
+  const pages = await effectivePages(req.params.roleId);
   const groups = {};
-  for (const s of scenes) {
+  for (const s of scenesForPages(pages)) {
     const g = (groups[s.location.key] ||= { key: s.location.key, name: s.location.name, scenes: [] });
     g.scenes.push({
       id: s.id, number: s.number, title: s.title, heading: s.heading, setting: s.setting, detail: s.location.detail,
@@ -123,7 +119,7 @@ role.get('/locations', (req, res) => {
       cast: script.roles.filter((x) => x.scenes.includes(s.id)).map((x) => x.id),
     });
   }
-  const names = Object.fromEntries(db.prepare('SELECT id, short_name FROM roles').all().map((r) => [r.id, r.short_name]));
+  const names = Object.fromEntries((await db.all('SELECT id, short_name FROM roles')).map((r) => [r.id, r.short_name]));
   res.json({ locations: Object.values(groups), names });
 });
 
@@ -136,42 +132,40 @@ const cleanNote = (b) => ({
   body: String(b?.body ?? '').slice(0, 20000),
 });
 
-role.get('/notes', (req, res) => {
-  res.json({ notes: db.prepare('SELECT id, category, scene_id AS sceneId, title, body, created_at AS createdAt, updated_at AS updatedAt FROM role_notes WHERE role_id = ? ORDER BY updated_at DESC').all(req.params.roleId) });
+role.get('/notes', async (req, res) => {
+  res.json({ notes: await db.all('SELECT id, category, scene_id AS sceneId, title, body, created_at AS createdAt, updated_at AS updatedAt FROM role_notes WHERE role_id = ? ORDER BY updated_at DESC', req.params.roleId) });
 });
-role.post('/notes', (req, res) => {
+role.post('/notes', async (req, res) => {
   const n = cleanNote(req.body);
   if (!n.title && !n.body) return res.status(400).json({ error: 'Die Notiz ist leer.' });
   const now = Date.now();
-  const info = db.prepare('INSERT INTO role_notes (role_id, category, scene_id, title, body, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-    .run(req.params.roleId, n.category, n.scene_id, n.title, n.body, now, now);
-  res.json({ id: Number(info.lastInsertRowid) });
+  const info = await db.run('INSERT INTO role_notes (role_id, category, scene_id, title, body, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    req.params.roleId, n.category, n.scene_id, n.title, n.body, now, now);
+  res.json({ id: info.lastId });
 });
-role.put('/notes/:id', (req, res) => {
+role.put('/notes/:id', async (req, res) => {
   const n = cleanNote(req.body);
-  const info = db.prepare('UPDATE role_notes SET category = ?, scene_id = ?, title = ?, body = ?, updated_at = ? WHERE id = ? AND role_id = ?')
-    .run(n.category, n.scene_id, n.title, n.body, Date.now(), Number(req.params.id), req.params.roleId);
+  const info = await db.run('UPDATE role_notes SET category = ?, scene_id = ?, title = ?, body = ?, updated_at = ? WHERE id = ? AND role_id = ?',
+    n.category, n.scene_id, n.title, n.body, Date.now(), Number(req.params.id), req.params.roleId);
   if (!info.changes) return res.status(404).json({ error: 'Notiz nicht gefunden.' });
   res.json({ ok: true });
 });
-role.delete('/notes/:id', (req, res) => {
-  db.prepare('DELETE FROM role_notes WHERE id = ? AND role_id = ?').run(Number(req.params.id), req.params.roleId);
+role.delete('/notes/:id', async (req, res) => {
+  await db.run('DELETE FROM role_notes WHERE id = ? AND role_id = ?', Number(req.params.id), req.params.roleId);
   res.json({ ok: true });
 });
 
 rolesRouter.use('/role/:roleId', role);
 
-/* ---------- Porträts ---------- */
-export function portraitHandler(req, res) {
-  if (!currentUser(req) && !isAdmin(req)) return res.status(401).end();
-  const r = db.prepare('SELECT id, name, portrait FROM roles WHERE id = ?').get(req.params.roleId);
+/* ---------- Porträts (aus der Datenbank, sonst Konzeptbild) ---------- */
+export async function portraitHandler(req, res) {
+  if (!(await signedIn(req))) return res.status(401).end();
+  const r = await db.get('SELECT id, name, portrait FROM roles WHERE id = ?', req.params.roleId);
   if (!r) return res.status(404).end();
   res.set('Cache-Control', 'private, max-age=86400');
   if (r.portrait) {
-    const file = path.join(config.dataDir, 'portraits', path.basename(r.portrait));
-    if (fs.existsSync(file)) return res.sendFile(file);
+    const img = await db.get('SELECT mime, data FROM portraits WHERE role_id = ?', r.id);
+    if (img) return res.type(img.mime).send(Buffer.from(img.data));
   }
   res.type('image/svg+xml').send(portraitSvg(r.id, r.name));
 }
-
-export { detectedFor };
